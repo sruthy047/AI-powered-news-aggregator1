@@ -1,0 +1,45 @@
+name: Fetch Science News
+
+on:
+  schedule:
+    # Runs automatically every 6 hours (UTC)
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      news_bot_enabled:
+        description: 'Override newsBotEnabled from config.json (leave blank to use config.json)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  fetch-news:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Fetch latest RSS articles
+        env:
+          NEWS_BOT_ENABLED: ${{ inputs.news_bot_enabled }}
+        run: node scripts/fetch-news.mjs
+
+      - name: Commit updated articles.json if changed
+        run: |
+          if [ -n "$(git status --porcelain data/articles.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/articles.json
+            git commit -m "chore: update science news articles"
+            git push
+          else
+            echo "No changes to data/articles.json."
+          fi

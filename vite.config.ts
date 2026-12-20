@@ -35,6 +35,15 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(rootScript)) {
             fs.copyFileSync(rootScript, path.resolve(distDir, 'script.js'));
           }
+          const rootConfig = path.resolve(__dirname, 'config.json');
+          if (fs.existsSync(distDir) && fs.existsSync(rootConfig)) {
+            fs.copyFileSync(rootConfig, path.resolve(distDir, 'config.json'));
+          }
+          const rootData = path.resolve(__dirname, 'data');
+          const distData = path.resolve(distDir, 'data');
+          if (fs.existsSync(distDir) && fs.existsSync(rootData)) {
+            fs.cpSync(rootData, distData, {recursive: true, force: true});
+          }
         },
       },
     ],
