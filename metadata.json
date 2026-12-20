@@ -1,0 +1,6 @@
+{
+  "name": "NOVA SCIENCE",
+  "description": "A modern, minimalist science news website showcasing breakthroughs in space, artificial intelligence, and clean energy.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
