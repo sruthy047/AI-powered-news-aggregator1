@@ -1,7 +1,7 @@
 {
   "newsBotEnabled": true,
   "rssFeedUrl": "https://www.esa.int/rss/science.rss",
-  "maxArticles": 12,
+  "maxArticles": 10,
   "defaultCategory": "SPACE & SCIENCE",
   "defaultSourceName": "ESA"
 }
