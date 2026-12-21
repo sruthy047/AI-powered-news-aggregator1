@@ -27,9 +27,18 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Fetch latest RSS articles
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --omit=dev
+          else
+            npm install --omit=dev --no-audit --no-fund
+          fi
+
+      - name: Fetch latest RSS articles and generate summaries
         env:
           NEWS_BOT_ENABLED: ${{ inputs.news_bot_enabled }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: node scripts/fetch-news.mjs
 
       - name: Commit updated articles.json if changed

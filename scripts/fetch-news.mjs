@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { GoogleGenAI } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -11,6 +12,19 @@ const OUTPUT_PATH = path.resolve(ROOT_DIR, 'data', 'articles.json');
 const REQUEST_TIMEOUT_MS = 15000;
 const MAX_ALLOWED_ARTICLES = 10;
 const MAX_DESCRIPTION_LENGTH = 220;
+const MAX_SOURCE_TEXT_LENGTH = 2500;
+const DEFAULT_GEMINI_MODEL = 'gemini-helium';
+const MAX_API_RETRIES = 2;
+
+const SUMMARY_SYSTEM_INSTRUCTION = [
+  'You are a precise science news editor.',
+  'Summarize the provided article in EXACTLY two complete sentences.',
+  'Rules:',
+  '- Keep the main discovery, technology, or event and key context from the original text.',
+  '- Use ONLY facts explicitly stated in the provided headline and article text.',
+  '- Do NOT invent, guess, or add any names, dates, numbers, statistics, locations, or events.',
+  '- Output ONLY the two plain-text sentences as a single paragraph, with no bullet points, markdown, quotation marks, labels, or extra commentary.',
+].join('\n');
 
 const HTML_ENTITIES = {
   amp: '&',
@@ -233,6 +247,7 @@ function parseFeedArticles(xml, limit, defaults) {
   const rawEntries = isAtom ? atomEntries : rssItems;
 
   const articles = [];
+  const sourceTexts = [];
 
   for (let i = 0; i < rawEntries.length && articles.length < limit; i++) {
     const entry = rawEntries[i];
@@ -249,8 +264,9 @@ function parseFeedArticles(xml, limit, defaults) {
     const rawDescription = isAtom
       ? getTagContent(entry, 'summary') || getTagContent(entry, 'content')
       : getTagContent(entry, 'description') || getTagContent(entry, 'content:encoded');
+    const fullCleanText = cleanPlainText(rawDescription);
     const description = truncateText(
-      cleanPlainText(rawDescription) || 'Open the original article to read the full story.',
+      fullCleanText || 'Open the original article to read the full story.',
       MAX_DESCRIPTION_LENGTH
     );
 
@@ -269,6 +285,7 @@ function parseFeedArticles(xml, limit, defaults) {
       category,
       headline,
       description,
+      summary: '',
       dateLabel,
       dateTime,
       image: imageInfo.url,
@@ -276,11 +293,13 @@ function parseFeedArticles(xml, limit, defaults) {
       externalUrl,
       sourceName: defaults.sourceName,
     });
+    sourceTexts.push(fullCleanText.slice(0, MAX_SOURCE_TEXT_LENGTH));
   }
 
   return {
     totalFoundInFeed: rawEntries.length,
     articles,
+    sourceTexts,
     format: isAtom ? 'Atom' : 'RSS 2.0',
   };
 }
@@ -299,6 +318,204 @@ function resolveNewsBotEnabled(config) {
     return envOverride.trim().toLowerCase() === 'true';
   }
   return config.newsBotEnabled === true;
+}
+
+function normalizeSummaryText(text) {
+  return String(text || '')
+    .replace(/\s+/g, ' ')
+    .replace(/^["'“”]+|["'“”]+$/g, '')
+    .trim();
+}
+
+function countSentences(text) {
+  if (!text) return 0;
+  // Temporarily mask common abbreviations and decimal dots so they don't inflate counts.
+  const masked = text
+    .replace(/\b(Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e|U\.S|U\.K|No|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\./gi, '$1<DOT>')
+    .replace(/(\d)\.(\d)/g, '$1<DOT>$2')
+    .replace(/\b([A-Z])\./g, '$1<DOT>');
+
+  const matches = masked.match(/[^.!?]+[.!?]+(?=\s|$)/g);
+  return matches ? matches.filter((s) => s.replace(/<DOT>/g, '.').trim().length > 0).length : 0;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function getErrorStatus(error) {
+  const direct = error && (error.status ?? error.statusCode ?? error.httpMeta?.response?.status);
+  if (typeof direct === 'number') return direct;
+  const match = String(error?.message || '').match(/\b(4\d{2}|5\d{2})\b/);
+  return match ? Number(match[1]) : undefined;
+}
+
+function getErrorBody(error) {
+  const body = error && (error.body ?? error.error?.message ?? '');
+  return typeof body === 'string' ? body : JSON.stringify(body || '');
+}
+
+function isAuthError(error) {
+  const status = getErrorStatus(error);
+  const combined = `${error?.message || ''} ${getErrorBody(error)}`;
+  return (
+    status === 401 ||
+    status === 403 ||
+    /API_KEY_INVALID|API key not valid|PERMISSION_DENIED|UNAUTHENTICATED/i.test(combined)
+  );
+}
+
+function isRetryableError(error) {
+  const status = getErrorStatus(error);
+  const message = String(error?.message || '');
+  if (status === 429 || (typeof status === 'number' && status >= 500)) {
+    return true;
+  }
+  return /ECONNRESET|ETIMEDOUT|ENOTFOUND|fetch failed|overloaded|temporarily/i.test(message);
+}
+
+function formatSafeErrorMessage(error) {
+  const raw = String(error?.message || error || 'Unknown error');
+  const status = getErrorStatus(error);
+  const cleaned = raw.replace(/:\s*\{"httpMeta"[\s\S]*$/i, '').trim();
+  let message = cleaned || (status ? `HTTP ${status} error from Gemini API.` : 'Unknown Gemini API error.');
+  if (isAuthError(error) && status) {
+    message = `HTTP ${status} — authentication failed or invalid API key.`;
+  }
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (apiKey && apiKey.trim()) {
+    message = message.split(apiKey.trim()).join('[REDACTED]');
+  }
+  return message;
+}
+
+async function callGeminiSummary(ai, model, article, sourceText, extraReminder = '') {
+  const promptParts = [
+    `Headline: ${article.headline}`,
+    `Publication Date: ${article.dateLabel}`,
+    `Article Text: ${sourceText || article.description}`,
+    '',
+    'Write a factual summary in EXACTLY two complete sentences using only the information above.',
+  ];
+  if (extraReminder) {
+    promptParts.push(extraReminder);
+  }
+
+  let lastError;
+  for (let attempt = 0; attempt <= MAX_API_RETRIES; attempt++) {
+    try {
+      const interaction = await ai.interactions.create({
+        model,
+        input: promptParts.join('\n'),
+        system_instruction: SUMMARY_SYSTEM_INSTRUCTION,
+        generation_config: { thinking_level: 'low' },
+        store: false,
+      });
+
+      const output = normalizeSummaryText(interaction.output_text);
+      if (!output) {
+        throw new Error('Gemini returned an empty response.');
+      }
+      return output;
+    } catch (error) {
+      lastError = error;
+      if (!isRetryableError(error) || attempt === MAX_API_RETRIES) {
+        throw error;
+      }
+      const delayMs = 1500 * Math.pow(2, attempt);
+      await sleep(delayMs);
+    }
+  }
+  throw lastError;
+}
+
+async function summarizeArticles(articles, sourceTexts, config) {
+  const summarizationEnabled = config.geminiSummarizationEnabled !== false;
+  if (!summarizationEnabled) {
+    console.log('Summarization status: Disabled (geminiSummarizationEnabled: false).');
+    return { status: 'disabled', succeeded: 0, failed: 0 };
+  }
+
+  const apiKey = typeof process.env.GEMINI_API_KEY === 'string'
+    ? process.env.GEMINI_API_KEY.trim()
+    : '';
+  if (!apiKey) {
+    console.warn(
+      '[WARN] GEMINI_API_KEY is not set. Skipping Gemini summarization; original RSS descriptions will be used.'
+    );
+    console.log('Summarization status: Skipped (0/' + articles.length + ' summarized).');
+    return { status: 'skipped_missing_key', succeeded: 0, failed: 0 };
+  }
+
+  const model =
+    typeof config.geminiModel === 'string' && config.geminiModel.trim()
+      ? config.geminiModel.trim()
+      : DEFAULT_GEMINI_MODEL;
+
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+
+  console.log(`Generating 2-sentence summaries using Gemini (${model})...`);
+
+  let succeeded = 0;
+  let failed = 0;
+  let abortAll = false;
+
+  for (let i = 0; i < articles.length; i++) {
+    const article = articles[i];
+    if (abortAll) {
+      failed += 1;
+      console.warn(`  [${i + 1}/${articles.length}] Skipped (API key error): ${article.headline}`);
+      continue;
+    }
+
+    try {
+      let summary = await callGeminiSummary(ai, model, article, sourceTexts[i]);
+      let sentenceCount = countSentences(summary);
+
+      if (sentenceCount !== 2) {
+        summary = await callGeminiSummary(
+          ai,
+          model,
+          article,
+          sourceTexts[i],
+          `Your previous draft had ${sentenceCount} sentence(s). Rewrite it so it contains EXACTLY 2 complete sentences.`
+        );
+        sentenceCount = countSentences(summary);
+      }
+
+      if (sentenceCount !== 2) {
+        throw new Error(`Summary returned ${sentenceCount} sentence(s) instead of exactly 2.`);
+      }
+
+      article.summary = summary;
+      succeeded += 1;
+      console.log(`  [${i + 1}/${articles.length}] Summarized (2 sentences): ${article.headline}`);
+    } catch (error) {
+      failed += 1;
+      const safeMessage = formatSafeErrorMessage(error);
+      console.error(`  [${i + 1}/${articles.length}] Failed: ${article.headline} — ${safeMessage}`);
+
+      if (isAuthError(error)) {
+        console.error(
+          '[ERROR] Gemini API authentication failed. Please check GEMINI_API_KEY in Settings > Secrets or GitHub Repository Secrets.'
+        );
+        abortAll = true;
+      }
+    }
+  }
+
+  const label =
+    succeeded === articles.length
+      ? 'Success'
+      : succeeded > 0
+        ? 'Partial success'
+        : 'Failed';
+  console.log(`Summarization status: ${label} (${succeeded}/${articles.length} summarized, ${failed} failed).`);
+
+  return { status: label.toLowerCase(), succeeded, failed };
 }
 
 async function fetchRssXml(feedUrl) {
@@ -370,7 +587,7 @@ async function main() {
     ? Math.min(Math.max(Math.floor(requestedLimit), 1), MAX_ALLOWED_ARTICLES)
     : MAX_ALLOWED_ARTICLES;
 
-  console.log(`Status: Enabled`);
+  console.log('Status: Enabled');
   console.log(`Feed URL: ${feedUrl}`);
   console.log(`Article limit: up to ${limit} (duplicate detection disabled)`);
 
@@ -396,7 +613,7 @@ async function main() {
   }
 
   const sourceName = deriveSourceName(xml, feedUrl, config.defaultSourceName);
-  const { totalFoundInFeed, articles, format } = parseFeedArticles(xml, limit, {
+  const { totalFoundInFeed, articles, sourceTexts, format } = parseFeedArticles(xml, limit, {
     category: config.defaultCategory,
     sourceName,
   });
@@ -409,14 +626,14 @@ async function main() {
     return;
   }
 
-  writeArticles(articles);
-
   console.log(`Feed format: ${format}`);
   console.log(`Entries found in feed: ${totalFoundInFeed}`);
-  console.log(`Retrieved ${articles.length} articles and saved them to data/articles.json.`);
-  articles.forEach((article, idx) => {
-    console.log(`  ${idx + 1}. [${article.dateLabel}] ${article.headline}`);
-  });
+  console.log(`Retrieved ${articles.length} articles from RSS feed.`);
+
+  await summarizeArticles(articles, sourceTexts, config);
+
+  writeArticles(articles);
+  console.log(`Saved ${articles.length} articles to data/articles.json.`);
 }
 
 main();

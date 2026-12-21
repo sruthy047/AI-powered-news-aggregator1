@@ -163,9 +163,13 @@
 
     var description = document.createElement('p');
     description.className = 'card-description';
-    description.textContent = typeof story.description === 'string' && story.description.trim()
-      ? story.description.trim()
-      : 'Open the original article to read the full story.';
+    var cardText =
+      typeof story.summary === 'string' && story.summary.trim()
+        ? story.summary.trim()
+        : typeof story.description === 'string' && story.description.trim()
+          ? story.description.trim()
+          : 'Open the original article to read the full story.';
+    description.textContent = cardText;
 
     var footerWrap = document.createElement('div');
     footerWrap.className = 'card-footer-wrap';

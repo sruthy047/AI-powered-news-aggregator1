@@ -3,5 +3,7 @@
   "rssFeedUrl": "https://www.esa.int/rss/science.rss",
   "maxArticles": 10,
   "defaultCategory": "SPACE & SCIENCE",
-  "defaultSourceName": "ESA"
+  "defaultSourceName": "ESA",
+  "geminiSummarizationEnabled": true,
+  "geminiModel": "gemini-helium"
 }
