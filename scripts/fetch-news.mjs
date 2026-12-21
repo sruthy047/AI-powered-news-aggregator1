@@ -13,12 +13,14 @@ const REQUEST_TIMEOUT_MS = 15000;
 const MAX_ALLOWED_ARTICLES = 10;
 const MAX_DESCRIPTION_LENGTH = 220;
 const MAX_SOURCE_TEXT_LENGTH = 2500;
-const DEFAULT_GEMINI_MODEL = 'gemini-helium';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const DEFAULT_SUMMARY_PROMPT =
+  'Summarise this news article in 2 short sentences for a 13 year old reader. Use only the facts that are in the text below.';
 const MAX_API_RETRIES = 2;
 
 const SUMMARY_SYSTEM_INSTRUCTION = [
-  'You are a precise science news editor.',
-  'Summarize the provided article in EXACTLY two complete sentences.',
+  'You are a clear, friendly science news editor writing for a 13-year-old reader.',
+  'Follow the user prompt exactly and return EXACTLY two short, complete sentences.',
   'Rules:',
   '- Keep the main discovery, technology, or event and key context from the original text.',
   '- Use ONLY facts explicitly stated in the provided headline and article text.',
@@ -389,17 +391,19 @@ function formatSafeErrorMessage(error) {
   return message;
 }
 
-async function callGeminiSummary(ai, model, article, sourceText, extraReminder = '') {
+async function callGeminiSummary(ai, model, summaryPrompt, article, sourceText, extraReminder = '') {
   const promptParts = [
+    summaryPrompt,
+    '',
     `Headline: ${article.headline}`,
     `Publication Date: ${article.dateLabel}`,
     `Article Text: ${sourceText || article.description}`,
-    '',
-    'Write a factual summary in EXACTLY two complete sentences using only the information above.',
   ];
   if (extraReminder) {
-    promptParts.push(extraReminder);
+    promptParts.push('', extraReminder);
   }
+
+  const thinkingLevel = model === 'gemini-3.5-flash-lite' ? 'minimal' : 'low';
 
   let lastError;
   for (let attempt = 0; attempt <= MAX_API_RETRIES; attempt++) {
@@ -408,7 +412,7 @@ async function callGeminiSummary(ai, model, article, sourceText, extraReminder =
         model,
         input: promptParts.join('\n'),
         system_instruction: SUMMARY_SYSTEM_INSTRUCTION,
-        generation_config: { thinking_level: 'low' },
+        generation_config: { thinking_level: thinkingLevel },
         store: false,
       });
 
@@ -452,6 +456,11 @@ async function summarizeArticles(articles, sourceTexts, config) {
       ? config.geminiModel.trim()
       : DEFAULT_GEMINI_MODEL;
 
+  const summaryPrompt =
+    typeof config.summaryPrompt === 'string' && config.summaryPrompt.trim()
+      ? config.summaryPrompt.trim()
+      : DEFAULT_SUMMARY_PROMPT;
+
   const ai = new GoogleGenAI({
     apiKey,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
@@ -472,16 +481,17 @@ async function summarizeArticles(articles, sourceTexts, config) {
     }
 
     try {
-      let summary = await callGeminiSummary(ai, model, article, sourceTexts[i]);
+      let summary = await callGeminiSummary(ai, model, summaryPrompt, article, sourceTexts[i]);
       let sentenceCount = countSentences(summary);
 
       if (sentenceCount !== 2) {
         summary = await callGeminiSummary(
           ai,
           model,
+          summaryPrompt,
           article,
           sourceTexts[i],
-          `Your previous draft had ${sentenceCount} sentence(s). Rewrite it so it contains EXACTLY 2 complete sentences.`
+          `Your previous draft had ${sentenceCount} sentence(s). Rewrite it so it contains EXACTLY 2 short, complete sentences.`
         );
         sentenceCount = countSentences(summary);
       }
