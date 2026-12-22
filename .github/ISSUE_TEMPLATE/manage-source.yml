@@ -1,0 +1,49 @@
+name: Manage News Source
+description: Add or remove an RSS or Atom science news source (up to 8 active sources).
+title: "[Source Request] "
+labels:
+  - source-request
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Submit a website or RSS/Atom feed URL to add or remove it from **NOVA SCIENCE**.
+        GitHub Actions will validate the feed automatically, enforce the 8-source limit, and update `config.json`.
+
+  - type: dropdown
+    id: action
+    attributes:
+      label: Action
+      description: Choose whether to add a new news source or remove an existing one.
+      options:
+        - add
+        - remove
+    validations:
+      required: true
+
+  - type: input
+    id: url
+    attributes:
+      label: Website or RSS Feed URL
+      description: Public https:// URL of the website or its RSS/Atom feed.
+      placeholder: https://www.sciencedaily.com/rss/space_time.xml
+    validations:
+      required: true
+
+  - type: input
+    id: name
+    attributes:
+      label: Source Name
+      description: Optional short display name (e.g., ScienceDaily, NASA, ESA).
+      placeholder: ScienceDaily
+    validations:
+      required: false
+
+  - type: input
+    id: category
+    attributes:
+      label: Category
+      description: Optional default category label for articles from this source.
+      placeholder: SPACE & ASTRONOMY
+    validations:
+      required: false

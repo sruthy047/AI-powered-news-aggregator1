@@ -2,9 +2,26 @@
   "newsBotEnabled": true,
   "rssFeedUrl": "https://www.esa.int/rss/science.rss",
   "maxArticles": 10,
+  "maxSources": 8,
+  "githubRepo": "",
   "defaultCategory": "SPACE & SCIENCE",
   "defaultSourceName": "ESA",
+  "sources": [
+    {
+      "name": "ESA",
+      "url": "https://www.esa.int/rss/science.rss",
+      "category": "SPACE & SCIENCE",
+      "enabled": true
+    },
+    {
+      "name": "ScienceDaily",
+      "url": "https://www.sciencedaily.com/rss/space_time.xml",
+      "category": "SPACE & TIME",
+      "enabled": true
+    }
+  ],
   "geminiSummarizationEnabled": true,
   "geminiModel": "gemini-3.5-flash-lite",
+  "readingLevel": "13-year-old reader",
   "summaryPrompt": "Summarise this news article in 2 short sentences for a 13 year old reader. Use only the facts that are in the text below."
 }

@@ -1,0 +1,75 @@
+name: Manage News Sources
+
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  process-source-request:
+    if: >-
+      contains(github.event.issue.labels.*.name, 'source-request') ||
+      startsWith(github.event.issue.title, '[Source Request]')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate and apply source request
+        id: manage
+        continue-on-error: true
+        env:
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: node scripts/manage-sources.mjs
+
+      - name: Commit updated config.json if changed
+        if: steps.manage.outcome == 'success'
+        run: |
+          if [ -n "$(git status --porcelain config.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add config.json
+            git commit -m "chore: update news sources from issue #${{ github.event.issue.number }}"
+            git push
+          else
+            echo "No changes to config.json."
+          fi
+
+      - name: Comment result on issue
+        uses: actions/github-script@v7
+        env:
+          MANAGE_OUTCOME: ${{ steps.manage.outcome }}
+        with:
+          script: |
+            const fs = require('fs');
+            const resultPath = '.source-request-result.md';
+            const body = fs.existsSync(resultPath)
+              ? fs.readFileSync(resultPath, 'utf8')
+              : 'Source request finished without a detailed status report.';
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body,
+            });
+
+            if (process.env.MANAGE_OUTCOME === 'success') {
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                state: 'closed',
+              });
+            }

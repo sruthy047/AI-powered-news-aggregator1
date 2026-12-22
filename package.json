@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "fetch-news": "node scripts/fetch-news.mjs"
+    "fetch-news": "node scripts/fetch-news.mjs",
+    "manage-sources": "node scripts/manage-sources.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

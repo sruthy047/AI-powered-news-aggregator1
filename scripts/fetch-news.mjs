@@ -10,23 +10,25 @@ const CONFIG_PATH = path.resolve(ROOT_DIR, 'config.json');
 const OUTPUT_PATH = path.resolve(ROOT_DIR, 'data', 'articles.json');
 
 const REQUEST_TIMEOUT_MS = 15000;
-const MAX_ALLOWED_ARTICLES = 10;
+const MAX_ALLOWED_ARTICLES_PER_SOURCE = 10;
+const MAX_ALLOWED_SOURCES = 8;
 const MAX_DESCRIPTION_LENGTH = 220;
 const MAX_SOURCE_TEXT_LENGTH = 2500;
 const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const DEFAULT_READING_LEVEL = '13-year-old reader';
 const DEFAULT_SUMMARY_PROMPT =
   'Summarise this news article in 2 short sentences for a 13 year old reader. Use only the facts that are in the text below.';
 const MAX_API_RETRIES = 2;
 
-const SUMMARY_SYSTEM_INSTRUCTION = [
-  'You are a clear, friendly science news editor writing for a 13-year-old reader.',
-  'Follow the user prompt exactly and return EXACTLY two short, complete sentences.',
-  'Rules:',
-  '- Keep the main discovery, technology, or event and key context from the original text.',
-  '- Use ONLY facts explicitly stated in the provided headline and article text.',
-  '- Do NOT invent, guess, or add any names, dates, numbers, statistics, locations, or events.',
-  '- Output ONLY the two plain-text sentences as a single paragraph, with no bullet points, markdown, quotation marks, labels, or extra commentary.',
-].join('\n');
+const TRACKING_PARAMS = new Set([
+  'fbclid',
+  'gclid',
+  'dclid',
+  'mc_cid',
+  'mc_eid',
+  'ref',
+  'source',
+]);
 
 const HTML_ENTITIES = {
   amp: '&',
@@ -43,6 +45,19 @@ const HTML_ENTITIES = {
   rdquo: '”',
   hellip: '…',
 };
+
+function buildSystemInstruction(readingLevel) {
+  return [
+    `You are a clear, accurate science news editor adapting stories for a ${readingLevel}.`,
+    'Follow the user prompt and return EXACTLY two short, complete sentences.',
+    'Rules:',
+    '- Make the wording clear and easy to understand for the intended reading level.',
+    '- Keep the original meaning, main discovery or event, and important facts.',
+    '- Use ONLY facts explicitly stated in the provided headline and article text.',
+    '- Do NOT invent, guess, or add any names, dates, numbers, statistics, locations, or events.',
+    '- Output ONLY the two plain-text sentences as a single paragraph, with no bullet points, markdown, quotation marks, labels, or extra commentary.',
+  ].join('\n');
+}
 
 function decodeEntities(text) {
   return String(text || '').replace(
@@ -88,7 +103,7 @@ function truncateText(text, maxLength) {
   return safeSlice.replace(/[.,;:\-–—]+$/, '').trim() + '…';
 }
 
-function isBlockedHostname(hostname) {
+export function isBlockedHostname(hostname) {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (
     host === 'localhost' ||
@@ -113,7 +128,7 @@ function isBlockedHostname(hostname) {
   return false;
 }
 
-function validateHttpUrl(rawUrl, options = { allowPrivate: true }) {
+export function validateHttpUrl(rawUrl, options = { allowPrivate: true }) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
     return null;
   }
@@ -129,6 +144,38 @@ function validateHttpUrl(rawUrl, options = { allowPrivate: true }) {
   } catch {
     return null;
   }
+}
+
+export function normalizeUrlKey(rawUrl) {
+  const valid = validateHttpUrl(rawUrl);
+  if (!valid) return '';
+  try {
+    const parsed = new URL(valid);
+    parsed.hash = '';
+    const cleanHost = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const cleanPath = parsed.pathname.replace(/\/+$/, '') || '/';
+    const keptParams = [];
+    for (const [key, value] of parsed.searchParams.entries()) {
+      const lowerKey = key.toLowerCase();
+      if (!lowerKey.startsWith('utm_') && !TRACKING_PARAMS.has(lowerKey)) {
+        keptParams.push([lowerKey, value]);
+      }
+    }
+    keptParams.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+    const query = keptParams.length
+      ? '?' + keptParams.map(([k, v]) => `${k}=${v}`).join('&')
+      : '';
+    return `${cleanHost}${cleanPath}${query}`;
+  } catch {
+    return '';
+  }
+}
+
+export function normalizeHeadlineKey(headline) {
+  return String(headline || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
 }
 
 function getTagContent(block, tagName) {
@@ -213,20 +260,20 @@ function formatPublicationDate(rawDate) {
   return { dateLabel, dateTime };
 }
 
-function createSlug(text, index) {
+function createSlug(text, suffix) {
   const slug = String(text || '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 48);
-  return slug ? `${slug}-${index + 1}` : `article-${index + 1}`;
+  return slug ? `${slug}-${suffix}` : `article-${suffix}`;
 }
 
 function deriveSourceName(feedXml, feedUrl, fallbackName) {
-  const channelTitle = cleanPlainText(getTagContent(feedXml, 'title'));
   if (fallbackName && fallbackName.trim()) {
     return fallbackName.trim();
   }
+  const channelTitle = cleanPlainText(getTagContent(feedXml, 'title'));
   if (channelTitle) {
     const parts = channelTitle.split(/\s*(?:--|\||—|–)\s*/).filter(Boolean);
     return parts.length > 1 ? parts[parts.length - 1] : parts[0];
@@ -238,11 +285,7 @@ function deriveSourceName(feedXml, feedUrl, fallbackName) {
   }
 }
 
-/**
- * Parses up to `limit` items from an RSS 2.0 or Atom XML feed.
- * Deliberately performs no duplicate detection or article memory.
- */
-function parseFeedArticles(xml, limit, defaults) {
+function parseFeedArticles(xml, limit, defaults, idOffset) {
   const rssItems = xml.match(/<item(?:\s[^>]*)?>[\s\S]*?<\/item>/gi) || [];
   const atomEntries = xml.match(/<entry(?:\s[^>]*)?>[\s\S]*?<\/entry>/gi) || [];
   const isAtom = rssItems.length === 0 && atomEntries.length > 0;
@@ -280,18 +323,16 @@ function parseFeedArticles(xml, limit, defaults) {
     const rawCategory = cleanPlainText(getTagContent(entry, 'category'));
     const category = (rawCategory || defaults.category || 'SCIENCE NEWS').toUpperCase();
 
-    const imageInfo = extractImageInfo(entry, rawDescription);
-
     articles.push({
-      id: createSlug(headline, articles.length),
+      id: createSlug(headline, `${dateTime || 'undated'}-${idOffset + articles.length + 1}`),
       category,
       headline,
       description,
       summary: '',
       dateLabel,
       dateTime,
-      image: imageInfo.url,
-      imageAlt: imageInfo.alt || headline,
+      image: '',
+      imageAlt: '',
       externalUrl,
       sourceName: defaults.sourceName,
     });
@@ -314,6 +355,72 @@ function loadConfig() {
   return JSON.parse(raw);
 }
 
+function loadExistingArticles() {
+  if (!fs.existsSync(OUTPUT_PATH)) {
+    return [];
+  }
+  try {
+    const raw = fs.readFileSync(OUTPUT_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (error) {
+    console.warn(
+      `[WARN] Could not parse existing data/articles.json (${error.message}). Starting from an empty article memory.`
+    );
+    return [];
+  }
+}
+
+function resolveSources(config) {
+  const maxSources = Number.isFinite(Number(config.maxSources))
+    ? Math.min(Math.max(Math.floor(Number(config.maxSources)), 1), MAX_ALLOWED_SOURCES)
+    : MAX_ALLOWED_SOURCES;
+
+  const configuredSources = Array.isArray(config.sources) ? config.sources : [];
+  const active = [];
+  const seenSourceUrls = new Set();
+
+  for (const source of configuredSources) {
+    if (!source || source.enabled === false) continue;
+    const validUrl = validateHttpUrl(source.url, { allowPrivate: false });
+    if (!validUrl) {
+      console.warn(`[WARN] Skipping invalid source URL in config.json: "${source.url ?? ''}"`);
+      continue;
+    }
+    const urlKey = normalizeUrlKey(validUrl);
+    if (seenSourceUrls.has(urlKey)) continue;
+    seenSourceUrls.add(urlKey);
+    active.push({
+      name: typeof source.name === 'string' && source.name.trim() ? source.name.trim() : '',
+      url: validUrl,
+      category:
+        typeof source.category === 'string' && source.category.trim()
+          ? source.category.trim()
+          : config.defaultCategory || 'SCIENCE NEWS',
+    });
+    if (active.length >= maxSources) {
+      if (configuredSources.filter((s) => s && s.enabled !== false).length > maxSources) {
+        console.warn(`[WARN] Active sources capped at maximum limit of ${maxSources}.`);
+      }
+      break;
+    }
+  }
+
+  // Fallback to legacy single rssFeedUrl if no active sources array is configured
+  if (active.length === 0 && config.rssFeedUrl) {
+    const validUrl = validateHttpUrl(config.rssFeedUrl, { allowPrivate: false });
+    if (validUrl) {
+      active.push({
+        name: config.defaultSourceName || '',
+        url: validUrl,
+        category: config.defaultCategory || 'SCIENCE NEWS',
+      });
+    }
+  }
+
+  return active;
+}
+
 function resolveNewsBotEnabled(config) {
   const envOverride = process.env.NEWS_BOT_ENABLED;
   if (typeof envOverride === 'string' && envOverride.trim() !== '') {
@@ -331,14 +438,18 @@ function normalizeSummaryText(text) {
 
 function countSentences(text) {
   if (!text) return 0;
-  // Temporarily mask common abbreviations and decimal dots so they don't inflate counts.
   const masked = text
-    .replace(/\b(Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e|U\.S|U\.K|No|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\./gi, '$1<DOT>')
+    .replace(
+      /\b(Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e|U\.S|U\.K|No|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\./gi,
+      '$1<DOT>'
+    )
     .replace(/(\d)\.(\d)/g, '$1<DOT>$2')
     .replace(/\b([A-Z])\./g, '$1<DOT>');
 
   const matches = masked.match(/[^.!?]+[.!?]+(?=\s|$)/g);
-  return matches ? matches.filter((s) => s.replace(/<DOT>/g, '.').trim().length > 0).length : 0;
+  return matches
+    ? matches.filter((s) => s.replace(/<DOT>/g, '.').trim().length > 0).length
+    : 0;
 }
 
 function sleep(ms) {
@@ -380,7 +491,8 @@ function formatSafeErrorMessage(error) {
   const raw = String(error?.message || error || 'Unknown error');
   const status = getErrorStatus(error);
   const cleaned = raw.replace(/:\s*\{"httpMeta"[\s\S]*$/i, '').trim();
-  let message = cleaned || (status ? `HTTP ${status} error from Gemini API.` : 'Unknown Gemini API error.');
+  let message =
+    cleaned || (status ? `HTTP ${status} error from Gemini API.` : 'Unknown Gemini API error.');
   if (isAuthError(error) && status) {
     message = `HTTP ${status} — authentication failed or invalid API key.`;
   }
@@ -391,7 +503,15 @@ function formatSafeErrorMessage(error) {
   return message;
 }
 
-async function callGeminiSummary(ai, model, summaryPrompt, article, sourceText, extraReminder = '') {
+async function callGeminiSummary(
+  ai,
+  model,
+  summaryPrompt,
+  systemInstruction,
+  article,
+  sourceText,
+  extraReminder = ''
+) {
   const promptParts = [
     summaryPrompt,
     '',
@@ -411,7 +531,7 @@ async function callGeminiSummary(ai, model, summaryPrompt, article, sourceText, 
       const interaction = await ai.interactions.create({
         model,
         input: promptParts.join('\n'),
-        system_instruction: SUMMARY_SYSTEM_INSTRUCTION,
+        system_instruction: systemInstruction,
         generation_config: { thinking_level: thinkingLevel },
         store: false,
       });
@@ -434,20 +554,24 @@ async function callGeminiSummary(ai, model, summaryPrompt, article, sourceText, 
 }
 
 async function summarizeArticles(articles, sourceTexts, config) {
+  if (articles.length === 0) {
+    console.log('Summarization status: Skipped (0 new articles to summarize).');
+    return { status: 'no_new_articles', succeeded: 0, failed: 0 };
+  }
+
   const summarizationEnabled = config.geminiSummarizationEnabled !== false;
   if (!summarizationEnabled) {
     console.log('Summarization status: Disabled (geminiSummarizationEnabled: false).');
     return { status: 'disabled', succeeded: 0, failed: 0 };
   }
 
-  const apiKey = typeof process.env.GEMINI_API_KEY === 'string'
-    ? process.env.GEMINI_API_KEY.trim()
-    : '';
+  const apiKey =
+    typeof process.env.GEMINI_API_KEY === 'string' ? process.env.GEMINI_API_KEY.trim() : '';
   if (!apiKey) {
     console.warn(
-      '[WARN] GEMINI_API_KEY is not set. Skipping Gemini summarization; original RSS descriptions will be used.'
+      '[WARN] GEMINI_API_KEY is not set. Skipping Gemini summarization; original RSS descriptions will be used for new articles.'
     );
-    console.log('Summarization status: Skipped (0/' + articles.length + ' summarized).');
+    console.log(`Summarization status: Skipped (0/${articles.length} summarized).`);
     return { status: 'skipped_missing_key', succeeded: 0, failed: 0 };
   }
 
@@ -456,17 +580,26 @@ async function summarizeArticles(articles, sourceTexts, config) {
       ? config.geminiModel.trim()
       : DEFAULT_GEMINI_MODEL;
 
+  const readingLevel =
+    typeof config.readingLevel === 'string' && config.readingLevel.trim()
+      ? config.readingLevel.trim()
+      : DEFAULT_READING_LEVEL;
+
   const summaryPrompt =
     typeof config.summaryPrompt === 'string' && config.summaryPrompt.trim()
       ? config.summaryPrompt.trim()
       : DEFAULT_SUMMARY_PROMPT;
+
+  const systemInstruction = buildSystemInstruction(readingLevel);
 
   const ai = new GoogleGenAI({
     apiKey,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
 
-  console.log(`Generating 2-sentence summaries using Gemini (${model})...`);
+  console.log(
+    `Adapting ${articles.length} new article(s) for ${readingLevel} using Gemini (${model})...`
+  );
 
   let succeeded = 0;
   let failed = 0;
@@ -481,7 +614,14 @@ async function summarizeArticles(articles, sourceTexts, config) {
     }
 
     try {
-      let summary = await callGeminiSummary(ai, model, summaryPrompt, article, sourceTexts[i]);
+      let summary = await callGeminiSummary(
+        ai,
+        model,
+        summaryPrompt,
+        systemInstruction,
+        article,
+        sourceTexts[i]
+      );
       let sentenceCount = countSentences(summary);
 
       if (sentenceCount !== 2) {
@@ -489,6 +629,7 @@ async function summarizeArticles(articles, sourceTexts, config) {
           ai,
           model,
           summaryPrompt,
+          systemInstruction,
           article,
           sourceTexts[i],
           `Your previous draft had ${sentenceCount} sentence(s). Rewrite it so it contains EXACTLY 2 short, complete sentences.`
@@ -523,7 +664,9 @@ async function summarizeArticles(articles, sourceTexts, config) {
       : succeeded > 0
         ? 'Partial success'
         : 'Failed';
-  console.log(`Summarization status: ${label} (${succeeded}/${articles.length} summarized, ${failed} failed).`);
+  console.log(
+    `Summarization status: ${label} (${succeeded}/${articles.length} summarized, ${failed} failed).`
+  );
 
   return { status: label.toLowerCase(), succeeded, failed };
 }
@@ -538,7 +681,8 @@ async function fetchRssXml(feedUrl) {
       redirect: 'follow',
       headers: {
         'User-Agent': 'NOVA-SCIENCE-NewsBot/1.0 (+https://github.com)',
-        Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
+        Accept:
+          'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
       },
     });
 
@@ -554,6 +698,19 @@ async function fetchRssXml(feedUrl) {
   } finally {
     clearTimeout(timeout);
   }
+}
+
+function sortByDateDescending(articles) {
+  return [...articles].sort((a, b) => {
+    const dateA = a.dateTime || '';
+    const dateB = b.dateTime || '';
+    if (dateA && dateB && dateA !== dateB) {
+      return dateB.localeCompare(dateA);
+    }
+    if (dateA && !dateB) return -1;
+    if (!dateA && dateB) return 1;
+    return 0;
+  });
 }
 
 function writeArticles(articles) {
@@ -579,71 +736,124 @@ async function main() {
   const botEnabled = resolveNewsBotEnabled(config);
   if (!botEnabled) {
     console.log('News bot is disabled (newsBotEnabled: false). Skipping RSS fetch.');
-    console.log('Retrieved 0 articles (bot disabled). Existing data/articles.json was left unchanged.');
+    console.log('Existing data/articles.json was left unchanged.');
     return;
   }
 
-  const feedUrl = validateHttpUrl(config.rssFeedUrl, { allowPrivate: false });
-  if (!feedUrl) {
-    console.error(
-      `[ERROR] Invalid RSS feed URL in config.json: "${config.rssFeedUrl ?? ''}". Please provide a valid public http:// or https:// URL.`
-    );
-    console.log('Retrieved 0 articles. Existing data/articles.json was left unchanged.');
+  const sources = resolveSources(config);
+  if (sources.length === 0) {
+    console.error('[ERROR] No valid active news sources found in config.json.');
+    console.log('Existing data/articles.json was left unchanged.');
     return;
   }
 
   const requestedLimit = Number(config.maxArticles);
-  const limit = Number.isFinite(requestedLimit)
-    ? Math.min(Math.max(Math.floor(requestedLimit), 1), MAX_ALLOWED_ARTICLES)
-    : MAX_ALLOWED_ARTICLES;
+  const perSourceLimit = Number.isFinite(requestedLimit)
+    ? Math.min(Math.max(Math.floor(requestedLimit), 1), MAX_ALLOWED_ARTICLES_PER_SOURCE)
+    : MAX_ALLOWED_ARTICLES_PER_SOURCE;
 
-  console.log('Status: Enabled');
-  console.log(`Feed URL: ${feedUrl}`);
-  console.log(`Article limit: up to ${limit} (duplicate detection disabled)`);
+  const existingArticles = loadExistingArticles();
+  const seenUrls = new Set();
+  const seenHeadlines = new Set();
 
-  let xml;
-  try {
-    xml = await fetchRssXml(feedUrl);
-  } catch (error) {
-    const reason =
-      error && error.name === 'AbortError'
-        ? `Request timed out after ${REQUEST_TIMEOUT_MS / 1000}s`
-        : error.message;
-    console.error(`[ERROR] Failed to fetch RSS feed: ${reason}`);
-    console.log('Retrieved 0 articles. Existing data/articles.json was left unchanged.');
+  for (const existing of existingArticles) {
+    const urlKey = normalizeUrlKey(existing.externalUrl);
+    const headlineKey = normalizeHeadlineKey(existing.headline);
+    if (urlKey) seenUrls.add(urlKey);
+    if (headlineKey) seenHeadlines.add(headlineKey);
+  }
+
+  console.log(`Status: Enabled`);
+  console.log(`Active sources: ${sources.length} (limit: ${MAX_ALLOWED_SOURCES})`);
+  console.log(`Existing articles in memory: ${existingArticles.length}`);
+  console.log(`Per-source fetch limit: up to ${perSourceLimit} (duplicate detection enabled)`);
+
+  const newArticles = [];
+  const newSourceTexts = [];
+  let totalIncoming = 0;
+  let duplicatesSkipped = 0;
+  let sourcesSucceeded = 0;
+  let sourcesFailed = 0;
+
+  for (const source of sources) {
+    try {
+      const xml = await fetchRssXml(source.url);
+      if (!xml || (!/<item[\s>]/i.test(xml) && !/<entry[\s>]/i.test(xml))) {
+        throw new Error('Response did not contain a valid RSS or Atom feed.');
+      }
+
+      const sourceName = deriveSourceName(xml, source.url, source.name);
+      const { articles, sourceTexts, format } = parseFeedArticles(
+        xml,
+        perSourceLimit,
+        { category: source.category, sourceName },
+        existingArticles.length + newArticles.length
+      );
+
+      sourcesSucceeded += 1;
+      totalIncoming += articles.length;
+      let addedFromSource = 0;
+      let skippedFromSource = 0;
+
+      for (let i = 0; i < articles.length; i++) {
+        const article = articles[i];
+        const urlKey = normalizeUrlKey(article.externalUrl);
+        const headlineKey = normalizeHeadlineKey(article.headline);
+
+        const isDuplicate =
+          (urlKey && seenUrls.has(urlKey)) ||
+          (headlineKey && seenHeadlines.has(headlineKey));
+
+        if (isDuplicate) {
+          duplicatesSkipped += 1;
+          skippedFromSource += 1;
+          continue;
+        }
+
+        if (urlKey) seenUrls.add(urlKey);
+        if (headlineKey) seenHeadlines.add(headlineKey);
+
+        newArticles.push(article);
+        newSourceTexts.push(sourceTexts[i]);
+        addedFromSource += 1;
+      }
+
+      console.log(
+        `  [OK] ${sourceName} (${format}): fetched ${articles.length}, added ${addedFromSource} new, skipped ${skippedFromSource} duplicate(s).`
+      );
+    } catch (error) {
+      sourcesFailed += 1;
+      const reason =
+        error && error.name === 'AbortError'
+          ? `Request timed out after ${REQUEST_TIMEOUT_MS / 1000}s`
+          : error.message;
+      console.error(
+        `  [ERROR] ${source.name || source.url}: failed to fetch (${reason})`
+      );
+    }
+  }
+
+  console.log(
+    `Fetch summary: ${sourcesSucceeded}/${sources.length} source(s) succeeded, ${sourcesFailed} failed, ${totalIncoming} incoming, ${duplicatesSkipped} duplicate(s) skipped, ${newArticles.length} new.`
+  );
+
+  if (newArticles.length === 0) {
+    console.log('No new unique articles to add. Existing data/articles.json was preserved.');
     return;
   }
 
-  if (!xml || (!/<item[\s>]/i.test(xml) && !/<entry[\s>]/i.test(xml))) {
-    console.error(
-      '[ERROR] The URL did not return a valid RSS or Atom feed with articles.'
-    );
-    console.log('Retrieved 0 articles. Existing data/articles.json was left unchanged.');
-    return;
-  }
+  await summarizeArticles(newArticles, newSourceTexts, config);
 
-  const sourceName = deriveSourceName(xml, feedUrl, config.defaultSourceName);
-  const { totalFoundInFeed, articles, sourceTexts, format } = parseFeedArticles(xml, limit, {
-    category: config.defaultCategory,
-    sourceName,
-  });
+  const combined = sortByDateDescending([...newArticles, ...existingArticles]);
+  writeArticles(combined);
 
-  if (articles.length === 0) {
-    console.error(
-      `[ERROR] Parsed ${totalFoundInFeed} ${format} entries, but none contained a valid title and link.`
-    );
-    console.log('Retrieved 0 articles. Existing data/articles.json was left unchanged.');
-    return;
-  }
-
-  console.log(`Feed format: ${format}`);
-  console.log(`Entries found in feed: ${totalFoundInFeed}`);
-  console.log(`Retrieved ${articles.length} articles from RSS feed.`);
-
-  await summarizeArticles(articles, sourceTexts, config);
-
-  writeArticles(articles);
-  console.log(`Saved ${articles.length} articles to data/articles.json.`);
+  console.log(
+    `Saved ${combined.length} total articles (${newArticles.length} newly added, ${existingArticles.length} preserved) to data/articles.json.`
+  );
 }
 
-main();
+const isDirectRun =
+  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
+if (isDirectRun) {
+  main();
+}

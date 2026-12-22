@@ -70,6 +70,45 @@
         </p>
       </section>
 
+      <div class="controls-bar" role="region" aria-label="Search and manage news sources">
+        <div class="search-field">
+          <svg
+            class="search-icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="11" cy="11" r="8" />
+            <path d="m21 21-4.3-4.3" />
+          </svg>
+          <input
+            id="article-search"
+            type="search"
+            class="search-input"
+            placeholder="Search articles by title, topic, or source…"
+            aria-label="Search articles"
+            autocomplete="off"
+          />
+        </div>
+
+        <div class="controls-meta">
+          <span id="collection-count" class="collection-count">3 stories</span>
+          <button
+            id="open-sources-btn"
+            type="button"
+            class="manage-sources-btn"
+            aria-haspopup="dialog"
+            aria-controls="sources-modal"
+          >
+            Manage Sources
+          </button>
+        </div>
+      </div>
+
       <section aria-label="Featured science stories" class="articles-grid">
         <!-- Story 1 -->
         <article class="article-item">
@@ -80,25 +119,6 @@
             aria-label="Exploring the Universe: New Discoveries Beyond Our Solar System — read on NASA Science (opens in a new tab)"
             class="article-card"
           >
-            <div class="card-media">
-              <img
-                src="./images/story-space.jpg"
-                alt="A distant rocky exoplanet illuminated by pale starlight beside translucent dust rings in deep space"
-                loading="eager"
-                decoding="async"
-                referrerpolicy="no-referrer"
-                class="card-image"
-              />
-              <div class="card-image-fallback" aria-hidden="true">
-                <svg class="fallback-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="12" cy="12" r="1" />
-                  <path d="M20.2 20.2c2.04-2.03.02-7.36-4.5-11.9-4.54-4.52-9.87-6.54-11.9-4.5-2.04 2.03-.02 7.36 4.5 11.9 4.54 4.52 9.87 6.54 11.9 4.5Z" />
-                  <path d="M15.7 15.7c4.52-4.54 6.54-9.87 4.5-11.9-2.03-2.04-7.36-.02-11.9 4.5-4.52 4.54-6.54 9.87-4.5 11.9 2.03 2.04 7.36.02 11.9-4.5Z" />
-                </svg>
-                <span class="fallback-label">NASA Science</span>
-              </div>
-            </div>
-
             <div class="card-body">
               <p class="card-category">SPACE &amp; ASTRONOMY</p>
               <h2 class="card-headline">
@@ -133,25 +153,6 @@
             aria-label="How Artificial Intelligence Is Changing Scientific Research — read on ScienceDaily (opens in a new tab)"
             class="article-card"
           >
-            <div class="card-media">
-              <img
-                src="./images/story-ai.jpg"
-                alt="Optical glass prisms and a silicon wafer reflecting cool blue daylight inside a minimalist scientific laboratory"
-                loading="eager"
-                decoding="async"
-                referrerpolicy="no-referrer"
-                class="card-image"
-              />
-              <div class="card-image-fallback" aria-hidden="true">
-                <svg class="fallback-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="12" cy="12" r="1" />
-                  <path d="M20.2 20.2c2.04-2.03.02-7.36-4.5-11.9-4.54-4.52-9.87-6.54-11.9-4.5-2.04 2.03-.02 7.36 4.5 11.9 4.54 4.52 9.87 6.54 11.9 4.5Z" />
-                  <path d="M15.7 15.7c4.52-4.54 6.54-9.87 4.5-11.9-2.03-2.04-7.36-.02-11.9 4.5-4.52 4.54-6.54 9.87-4.5 11.9 2.03 2.04 7.36.02 11.9-4.5Z" />
-                </svg>
-                <span class="fallback-label">ScienceDaily</span>
-              </div>
-            </div>
-
             <div class="card-body">
               <p class="card-category">ARTIFICIAL INTELLIGENCE</p>
               <h2 class="card-headline">
@@ -186,25 +187,6 @@
             aria-label="The Future of Clean Energy: Innovations Transforming Our Planet — read on ESA (opens in a new tab)"
             class="article-card"
           >
-            <div class="card-media">
-              <img
-                src="./images/story-energy.jpg"
-                alt="Aerial view of white offshore wind turbines arranged symmetrically across calm coastal water at sunrise"
-                loading="eager"
-                decoding="async"
-                referrerpolicy="no-referrer"
-                class="card-image"
-              />
-              <div class="card-image-fallback" aria-hidden="true">
-                <svg class="fallback-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="12" cy="12" r="1" />
-                  <path d="M20.2 20.2c2.04-2.03.02-7.36-4.5-11.9-4.54-4.52-9.87-6.54-11.9-4.5-2.04 2.03-.02 7.36 4.5 11.9 4.54 4.52 9.87 6.54 11.9 4.5Z" />
-                  <path d="M15.7 15.7c4.52-4.54 6.54-9.87 4.5-11.9-2.03-2.04-7.36-.02-11.9 4.5-4.52 4.54-6.54 9.87-4.5 11.9 2.03 2.04 7.36.02 11.9-4.5Z" />
-                </svg>
-                <span class="fallback-label">ESA</span>
-              </div>
-            </div>
-
             <div class="card-body">
               <p class="card-category">ENVIRONMENT</p>
               <h2 class="card-headline">
@@ -230,13 +212,121 @@
           </a>
         </article>
       </section>
+
+      <div id="empty-search-state" class="empty-state" hidden>
+        <p class="empty-state-title">No matching articles found</p>
+        <p class="empty-state-text">
+          Try a different keyword, topic, or source name.
+        </p>
+        <button id="clear-search-btn" type="button" class="secondary-btn">
+          Clear search
+        </button>
+      </div>
     </main>
+
+    <div
+      id="sources-modal"
+      class="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="sources-modal-title"
+      hidden
+    >
+      <div class="modal-panel">
+        <div class="modal-header">
+          <div>
+            <h2 id="sources-modal-title" class="modal-title">Manage News Sources</h2>
+            <p id="sources-capacity" class="modal-subtitle">
+              Active RSS and Atom feeds (up to 8 maximum)
+            </p>
+          </div>
+          <button
+            id="close-sources-btn"
+            type="button"
+            class="modal-close-btn"
+            aria-label="Close Manage Sources"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18" />
+              <path d="m6 6 12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="modal-body">
+          <ul id="sources-list" class="sources-list" aria-label="Active news sources"></ul>
+
+          <form id="source-request-form" class="source-form" novalidate>
+            <h3 class="source-form-heading">Add a website or feed</h3>
+            <p class="source-form-note">
+              Requests are validated and applied through GitHub Issues and GitHub Actions.
+            </p>
+
+            <label class="form-label" for="source-url-input">Website or RSS/Atom Feed URL</label>
+            <input
+              id="source-url-input"
+              name="url"
+              type="url"
+              class="form-input"
+              placeholder="https://www.sciencedaily.com/rss/matter_energy.xml"
+              required
+            />
+
+            <div class="form-row">
+              <div class="form-col">
+                <label class="form-label" for="source-name-input">Source Name (optional)</label>
+                <input
+                  id="source-name-input"
+                  name="name"
+                  type="text"
+                  class="form-input"
+                  maxlength="40"
+                  placeholder="ScienceDaily"
+                />
+              </div>
+              <div class="form-col">
+                <label class="form-label" for="source-category-input">Category (optional)</label>
+                <input
+                  id="source-category-input"
+                  name="category"
+                  type="text"
+                  class="form-input"
+                  maxlength="32"
+                  placeholder="ENVIRONMENT"
+                />
+              </div>
+            </div>
+
+            <div id="source-form-feedback" class="form-feedback" role="status" aria-live="polite" hidden></div>
+
+            <div class="form-actions">
+              <button type="submit" class="primary-btn">Prepare Source Request</button>
+              <a
+                id="github-issue-link"
+                class="secondary-btn"
+                href="#"
+                target="_blank"
+                rel="noopener noreferrer"
+                hidden
+              >
+                Open GitHub Issue
+              </a>
+              <button id="copy-request-btn" type="button" class="secondary-btn" hidden>
+                Copy Request
+              </button>
+            </div>
+
+            <pre id="request-preview" class="request-preview" hidden></pre>
+          </form>
+        </div>
+      </div>
+    </div>
 
     <footer class="site-footer">
       <div class="container footer-inner">
         <p class="footer-copy">&copy; 2026 NOVA SCIENCE</p>
         <p class="footer-note">
-          External links direct to NASA Science, ScienceDaily, and ESA.
+          External links direct to original science publications.
         </p>
       </div>
     </footer>
